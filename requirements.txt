@@ -1,0 +1,5 @@
+openai==3.70.0
+websockets==17.4
+pint==0.26.2
+sympy==1.14.0
+numpy==2.5.5

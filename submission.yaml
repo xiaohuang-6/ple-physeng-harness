@@ -1,0 +1,15 @@
+# Copyright 2026 Xiao Huang (Department of Chemistry, Duke University)
+# Licensed under the Apache License, Version 2.0
+
+name: pele-physeng-harness
+model_api: google-cloud/claude-opus-5-5
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  COMPACT_AT_TOKENS: "150000"
+  MAX_OUTPUT_TOKENS: "32000"
+  MAX_FIX_ROUNDS: "2"
+  BUDGET_PROFILE: "balanced"
+  LOG_LEVEL: "info"
