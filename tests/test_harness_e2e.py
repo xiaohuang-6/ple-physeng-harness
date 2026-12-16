@@ -335,7 +335,7 @@ def test_e2e_smoke_and_mcp_protocol() -> None:
           raw_c = body["messages"][-1]["content"]
           if isinstance(raw_c, list):
             raw_c = "".join(p.get("text", "") for p in raw_c if isinstance(p, dict))
-          secret = raw_c.strip()
+          secret = raw_c.strip().splitlines()[0].strip()
           return 200, [
               _sse_chunk(tool_calls=[{
                   "index": 0,
