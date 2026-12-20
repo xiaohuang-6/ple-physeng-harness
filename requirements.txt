@@ -3,3 +3,4 @@ websockets==17.4
 pint==0.26.2
 sympy==1.14.0
 numpy==2.5.5
+scipy==1.18.1

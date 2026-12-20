@@ -41,6 +41,7 @@ from typing import Any
 import openai
 
 import models_config
+import pe_solvers
 import pe_verify
 import taskbridge
 
@@ -302,6 +303,51 @@ BASE_TOOLS: list[dict[str, Any]] = [
         ["paths"],
         paths={"type": "array", "items": {"type": "string"}},
     ),
+    _tool_spec(
+        "solve_structural_fea",
+        "Solve 2D/3D direct-stiffness FEA truss or 2D Euler-Bernoulli frame/beam (displacements, reactions, equilibrium residual, Euler buckling, AISC H1-1 DCR, deflection, fundamental frequency).",
+        ["nodes", "elements"],
+        mode={"type": "string", "enum": ["truss2d", "truss3d", "frame2d"]},
+        nodes={"type": "array", "items": {"type": "object"}},
+        elements={"type": "array", "items": {"type": "object"}},
+        min_natural_freq_hz={"type": "number"},
+        max_nodal_disp={"type": "number"},
+    ),
+    _tool_spec(
+        "solve_circuit_mna",
+        "Solve DC or AC complex-phasor circuits via Modified Nodal Analysis (node voltages, KCL balance, branch currents/power, voltage drop, Thevenin bolted short-circuit current vs AIC).",
+        ["components"],
+        freq_hz={"type": "number"},
+        components={"type": "array", "items": {"type": "object"}},
+        bus_checks={"type": "array", "items": {"type": "object"}},
+    ),
+    _tool_spec(
+        "solve_fluid_thermal",
+        "Verify Colebrook-White multi-loop pipe networks (mass + energy conservation, pressure, velocity), heat exchangers (1st/2nd Law, LMTD, UA, S_gen>=0), and compressible isentropic flow.",
+        [],
+        pipe_network={"type": "object"},
+        heat_exchangers={"type": "array", "items": {"type": "object"}},
+        compressible={"type": "array", "items": {"type": "object"}},
+    ),
+    _tool_spec(
+        "solve_geotech_hydro",
+        "Verify Vesic/Meyerhof bearing capacity, Rankine retaining wall overturning/sliding/kern stability, Bishop simplified circular slope stability, and Manning normal/critical open-channel depth.",
+        [],
+        bearing_footings={"type": "array", "items": {"type": "object"}},
+        retaining_walls={"type": "array", "items": {"type": "object"}},
+        bishop_slopes={"type": "array", "items": {"type": "object"}},
+        open_channels={"type": "array", "items": {"type": "object"}},
+    ),
+    _tool_spec(
+        "verify_cad_tolerances",
+        "Verify 3D rotated OBB clearances (exact 15-axis SAT) and GD&T worst-case / RSS / Cpk / MMC true-position tolerance stackups.",
+        [],
+        obb_elements={"type": "array", "items": {"type": "object"}},
+        default_clearance={"type": "number"},
+        allowed_pairs={"type": "array", "items": {"type": "array"}},
+        tolerance_stackups={"type": "array", "items": {"type": "object"}},
+        true_positions={"type": "array", "items": {"type": "object"}},
+    ),
 ]
 
 READ_ONLY_TOOL_NAMES = frozenset({
@@ -310,7 +356,23 @@ READ_ONLY_TOOL_NAMES = frozenset({
     "verify_units_and_equations",
     "verify_engineering_checks",
     "verify_deliverables",
+    "solve_structural_fea",
+    "solve_circuit_mna",
+    "solve_fluid_thermal",
+    "solve_geotech_hydro",
+    "verify_cad_tolerances",
     "mcp_find",
+})
+
+VERIFIER_TOOL_NAMES = frozenset({
+    "verify_units_and_equations",
+    "verify_engineering_checks",
+    "verify_deliverables",
+    "solve_structural_fea",
+    "solve_circuit_mna",
+    "solve_fluid_thermal",
+    "solve_geotech_hydro",
+    "verify_cad_tolerances",
 })
 
 MCP_INDEX_TOOLS: list[dict[str, Any]] = [
@@ -660,6 +722,8 @@ class ToolExecutor:
     self.mcp: dict[str, tuple[MCPServer, dict[str, Any]]] = {}
     self.written_paths: list[str] = []
     self.tool_counts: dict[str, int] = {}
+    self.gate_history: list[dict[str, Any]] = []
+    self._last_verdict_failed: bool = False
 
   def _resolve(self, path: str) -> str:
     return (
@@ -831,13 +895,38 @@ class ToolExecutor:
           self.written_paths.append(epath)
         return f"replaced {count if replace_all else 1} occurrence(s) in {args['path']}"
       if name == "verify_units_and_equations":
-        return clip(json.dumps(pe_verify.verify_units_and_equations(args), indent=2))
+        res_obj = pe_verify.verify_units_and_equations(args)
+        self._record_gate(name, res_obj)
+        return clip(json.dumps(res_obj, indent=2))
       if name == "verify_engineering_checks":
-        return clip(json.dumps(pe_verify.verify_engineering_checks(args), indent=2))
+        res_obj = pe_verify.verify_engineering_checks(args)
+        self._record_gate(name, res_obj)
+        return clip(json.dumps(res_obj, indent=2))
+      if name == "solve_structural_fea":
+        res_obj = pe_solvers.solve_structural_fea(args)
+        self._record_gate(name, res_obj)
+        return clip(json.dumps(res_obj, indent=2))
+      if name == "solve_circuit_mna":
+        res_obj = pe_solvers.solve_circuit_mna(args)
+        self._record_gate(name, res_obj)
+        return clip(json.dumps(res_obj, indent=2))
+      if name == "solve_fluid_thermal":
+        res_obj = pe_solvers.solve_fluid_thermal(args)
+        self._record_gate(name, res_obj)
+        return clip(json.dumps(res_obj, indent=2))
+      if name == "solve_geotech_hydro":
+        res_obj = pe_solvers.solve_geotech_hydro(args)
+        self._record_gate(name, res_obj)
+        return clip(json.dumps(res_obj, indent=2))
+      if name == "verify_cad_tolerances":
+        res_obj = pe_solvers.verify_cad_tolerances(args)
+        self._record_gate(name, res_obj)
+        return clip(json.dumps(res_obj, indent=2))
       if name == "verify_deliverables":
         report = await self.verify_deliverables_in_container(
             list(args.get("paths") or [])
         )
+        self._record_gate(name, report)
         return clip(json.dumps(report, indent=2))
       return f"error: unknown tool {name!r}"
     except (
@@ -849,6 +938,21 @@ class ToolExecutor:
         RuntimeError,
     ) as exc:
       return f"error: {type(exc).__name__}: {exc}"
+
+  def _record_gate(self, tool_name: str, result: dict[str, Any]) -> None:
+    passed = bool(result.get("passed", result.get("ok", True)))
+    g_val = int(result.get("G", 1 if passed else 0))
+    failed = (not passed) or (g_val == 0)
+    self._last_verdict_failed = failed
+    failures = result.get("hard_failures") or result.get("errors") or []
+    if not failures and result.get("error"):
+      failures = [str(result["error"])]
+    self.gate_history.append({
+        "tool": tool_name,
+        "G": g_val,
+        "passed": passed,
+        "failures": list(failures)[:6],
+    })
 
 
 class ModelConversation:
@@ -1230,17 +1334,18 @@ Discipline focus: {discipline}. {constraint_hint}
 
 Engineering protocol:
 - Inspect input files completely before computing. Never invent or guess file data.
-- Perform ALL calculations in Python (`bash`), never by hand. Check units explicitly with `verify_units_and_equations`.
-- Check hard safety and feasibility constraints (DCR, FS, NEC voltage drop/ampacity, thermal balance, 3D MEP clashes, CFD mesh) with `verify_engineering_checks`.
+- Perform ALL calculations in Python (`bash`) and deterministic physics tools, never by hand. Check units explicitly with `verify_units_and_equations`.
+- Use first-principles deterministic solvers whenever applicable: `solve_structural_fea` (truss/frame FEA, buckling, AISC H1-1, modal), `solve_circuit_mna` (DC/AC MNA, power flow, Thevenin SCC/AIC), `solve_fluid_thermal` (Colebrook pipe networks, 1st/2nd-Law HX, compressible), `solve_geotech_hydro` (Vesic bearing, retaining wall, Bishop slope, Manning normal/critical depth), `verify_cad_tolerances` (3D SAT OBB clash, GD&T stackup/Cpk/MMC), and `verify_engineering_checks`.
 - Generate binary/Office/PDF/IFC/ZIP deliverables programmatically using Python libraries so files are valid and readable.
 - Put deliverables at the EXACT paths requested; run `verify_deliverables` on every target path before finishing.
+- Never ignore a `[DETERMINISTIC GATE ALERT: G=0 ...]` banner: repair every violation until `G=1`.
 - You have ~{minutes} minutes. When complete, reply without tool calls: list every deliverable path, format, and key verified results."""
 
 CRITIC_PROMPT = """You are an independent QA reviewer inspecting an engineering deliverable in an isolated Linux container (workdir: {workdir}).
 Read-only tools only: do NOT create or modify any file.
-Check every deliverable against the task prompt and Engineering Contract:
+Check every deliverable against the task prompt, Engineering Contract, and Deterministic Physics Gate Audit:
 1. Run `verify_deliverables` on every expected path (confirm existence, non-zero size, valid ZIP/Office/PDF/IFC/JSON/Python syntax).
-2. Re-read generated reports/code and recompute key quantities using `bash` / `verify_units_and_equations` / `verify_engineering_checks`.
+2. Re-read generated reports/code and independently recompute key quantities using `bash`, `verify_units_and_equations`, `verify_engineering_checks`, and the first-principles solvers (`solve_structural_fea`, `solve_circuit_mna`, `solve_fluid_thermal`, `solve_geotech_hydro`, `verify_cad_tolerances`).
 3. Enforce hard safety constraints (G = 1) FIRST, then completeness (p = 1) and optimization (O).
 If every check holds, reply with the single word PASS and nothing else.
 Otherwise reply with a numbered list of concrete, actionable gaps to fix."""
@@ -1371,14 +1476,23 @@ class PhysicalEngineeringHarness:
         continue
 
       nudges, head = 0, ""
+      batch_gate_failures: list[str] = []
       for call, args in zip(reply.calls.values(), args_list):
+        self.executor._last_verdict_failed = False
         result = (
             await self.executor.run(call["name"], args)
             if isinstance(args, dict)
             else args
         )
+        if call["name"] in VERIFIER_TOOL_NAMES and self.executor._last_verdict_failed:
+          batch_gate_failures.append(call["name"])
         conv.messages.append(
             {"role": "tool", "tool_call_id": call["id"], "content": result}
+        )
+      if batch_gate_failures:
+        conv.messages[-1]["content"] += (
+            f"\n[DETERMINISTIC GATE ALERT: G=0 detected in {', '.join(batch_gate_failures)}"
+            " during this turn — MUST repair violations before finalizing]"
         )
       left = self.session.time_left()
       if left is not None:
@@ -1500,10 +1614,12 @@ class PhysicalEngineeringHarness:
         if left is not None and left - critic_reserve < 120:
           break
         critic_conv = self._make_conv()
+        recent_gates = self.executor.gate_history[-8:]
         critic_user = (
             f"## Original Task\n{self.session.instruction}\n\n"
             f"## Engineering Contract\n{plan_text or '(none)'}\n\n"
             f"## Deterministic Deliverable Probe\n{json.dumps(probe, indent=2)}\n\n"
+            f"## Deterministic Physics Gate Audit\n{json.dumps(recent_gates, indent=2)}\n\n"
             f"## Engineer Summary\n{summary}"
         )
         critic_conv.messages = [

@@ -62,6 +62,7 @@ def test_required_files_and_lf_endings() -> None:
       "taskbridge.py",
       "models_config.py",
       "pe_verify.py",
+      "pe_solvers.py",
       "harness.py",
       "serve.py",
   ):
